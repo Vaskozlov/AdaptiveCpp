@@ -121,8 +121,9 @@ result cuda_allocator::query_pointer(const void *ptr, pointer_info &out) const {
   void *values[] = {&memory_type, &is_managed, &device};
   auto err = cuda_driver::cuPointerGetAttributes(3, attributes, values,
       reinterpret_cast<CUdeviceptr>(ptr));
-  // cuPointerGetAttributes succeeds with zeroed attributes for unknown pointers.
-  if(err != CUDA_SUCCESS || memory_type == 0) {
+  // Unknown pointers can succeed with neither a memory type nor the managed flag.
+  const bool managed = is_managed != 0;
+  if(err != CUDA_SUCCESS || (memory_type == 0 && !managed)) {
     return make_error(__acpp_here(), error_info{
         "cuda_allocator: query_pointer(): pointer is unknown by backend",
         error_code{"CUDA", err}, error_type::invalid_parameter_error});
@@ -130,8 +131,9 @@ result cuda_allocator::query_pointer(const void *ptr, pointer_info &out) const {
 
   out.dev = rt::device_id{_backend_descriptor, device};
   out.is_from_host_backend = false;
-  out.is_optimized_host = memory_type == CU_MEMORYTYPE_HOST;
-  out.is_usm = is_managed != 0;
+  // A managed allocation can be backed by host memory.
+  out.is_optimized_host = memory_type == CU_MEMORYTYPE_HOST && !managed;
+  out.is_usm = managed;
   out.native_handle = nullptr;
   out.native_offset = 0;
   

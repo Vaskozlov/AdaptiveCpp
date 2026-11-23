@@ -71,13 +71,19 @@ CUresult CUDAAPI allocate_managed(CUdeviceptr *ptr, std::size_t size, unsigned f
   allocations[reinterpret_cast<void *>(*ptr)].managed = 1;
   return result;
 }
-CUresult CUDAAPI free_device(CUdeviceptr ptr) {
+CUresult free_allocation(void *ptr, bool host) {
   active_device();
-  CHECK(allocations.erase(reinterpret_cast<void *>(ptr)) == 1);
-  std::free(reinterpret_cast<void *>(ptr));
+  const auto allocation = allocations.find(ptr);
+  CHECK(allocation != allocations.end());
+  CHECK(host == (allocation->second.type == CU_MEMORYTYPE_HOST && !allocation->second.managed));
+  allocations.erase(allocation);
+  std::free(ptr);
   return CUDA_SUCCESS;
 }
-CUresult CUDAAPI free_host(void *ptr) { return free_device(reinterpret_cast<CUdeviceptr>(ptr)); }
+CUresult CUDAAPI free_device(CUdeviceptr ptr) {
+  return free_allocation(reinterpret_cast<void *>(ptr), false);
+}
+CUresult CUDAAPI free_host(void *ptr) { return free_allocation(ptr, true); }
 CUresult CUDAAPI pointer_attributes(unsigned n, CUpointer_attribute *attrs, void **values, CUdeviceptr ptr) {
   active_device();
   allocation data{};
@@ -196,8 +202,12 @@ int main(int argc, char **argv) {
   CHECK(device && host && managed);
   pointer_info info;
   CHECK(allocator->query_pointer(device, info).is_success() && !info.is_usm && !info.is_optimized_host);
-  CHECK(allocator->query_pointer(host, info).is_success() && info.is_optimized_host);
-  CHECK(allocator->query_pointer(managed, info).is_success() && info.is_usm);
+  CHECK(allocator->query_pointer(host, info).is_success() && !info.is_usm && info.is_optimized_host);
+  const unsigned managed_memory_types[] = {CU_MEMORYTYPE_DEVICE, 0, CU_MEMORYTYPE_HOST};
+  for(unsigned type : managed_memory_types) {
+    allocations.at(managed).type = type;
+    CHECK(allocator->query_pointer(managed, info).is_success() && info.is_usm && !info.is_optimized_host);
+  }
   int unknown;
   CHECK(!allocator->query_pointer(&unknown, info).is_success());
   // Re-activate even if external code changed this thread's current context.
