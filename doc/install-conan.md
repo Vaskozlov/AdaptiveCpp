@@ -57,33 +57,41 @@ compiler.libcxx=libstdc++11
 compiler.cppstd=17
 build_type=Release
 
-[options]
-adaptivecpp/*:llvm_version=19.1.7
-
 [conf]
 tools.build:compiler_executables={"c": "/usr/bin/clang-19", "cpp": "/usr/bin/clang++-19"}
 tools.cmake.cmaketoolchain:generator=Ninja
 tools.build:jobs=4
 ```
 
-Use `arch=armv8` on AArch64. Check the actual installed release with
-`/usr/lib/llvm-19/bin/llvm-config --version`. `llvm_version` is required and
-must contain the full version: CMake checks the discovered LLVM version against
-it. Use the same profile for the AdaptiveCpp package and its consumers. The
-compiler in `[settings]` and `tools.build:compiler_executables` must describe
-the same compiler.
+Use `arch=armv8` on AArch64. The compiler in `[settings]` and
+`tools.build:compiler_executables` must describe the same compiler. Use the
+same profile for AdaptiveCpp and its consumers.
 
 For macOS, use `os=Macos`, the appropriate architecture, `compiler.libcxx=libc++`,
 and paths to a supported LLVM installation. AppleClang can build the runtime,
 but the AdaptiveCpp compiler plugin still requires the supported upstream LLVM
-and Clang development libraries. Set OpenMP/LLD hints through
-`tools.cmake.cmaketoolchain:extra_variables` if the installation needs them.
+and Clang development libraries. Set `adaptivecpp/*:llvm_version` to the
+exact installed LLVM release in the profile's `[options]` section. Set
+OpenMP/LLD hints through `tools.cmake.cmaketoolchain:extra_variables` if the
+installation needs them.
 
 ## Create a Conan package
 
 ```sh
 conan export recipes/clang-cpp-system --version="$(/usr/lib/llvm-19/bin/llvm-config --version)"
 conan create . -pr:h /path/to/linux-llvm19 -pr:b /path/to/linux-llvm19 --build=missing --no-remote
+```
+
+On Linux, Conan resolves the latest supported `clang-cpp-system` release in
+the local cache. CMake checks the installed LLVM against that exact release.
+If the cache contains multiple LLVM releases, use a Conan lockfile to repeat
+a resolution, or set `adaptivecpp/*:llvm_version` to select an exact cached
+release. The resolved dependency determines the package ID.
+
+Create a lockfile after exporting your chosen system recipe:
+
+```sh
+conan lock create . -pr:a /path/to/linux-llvm19 --no-remote --lockfile-out=conan.lock
 ```
 
 The package version comes from `CMakeLists.txt`. Conan recipe/source revisions
@@ -94,7 +102,7 @@ version suffix keeps local Git branch names and dirty state out of Conan builds.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `llvm_version` | Required | Exact external LLVM release, included in the binary package ID. |
+| `llvm_version` | Automatic on Linux, required on macOS | Select an exact external LLVM release. On Linux the resolved system recipe records this release in the package ID. |
 | `with_cuda` | `True` | Toolkit-free NVIDIA driver backend, PTX translator, and embedded libdevice. `False` keeps the full CPU generic compiler. |
 | `package_llvm_tools` | `True` | Install the runtime's copies of `llc`, `opt`, and the LLVM linker. `False` requires matching tools at the configured paths on the execution machine. |
 
@@ -147,7 +155,7 @@ from conan.tools.cmake import cmake_layout
 
 class Application(ConanFile):
     settings = "os", "arch", "compiler", "build_type"
-    requires = "adaptivecpp/25.10.0"
+    requires = "adaptivecpp/[*]"
     generators = "CMakeToolchain", "CMakeDeps", "VirtualRunEnv"
 
     def layout(self):

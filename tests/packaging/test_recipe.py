@@ -30,7 +30,7 @@ class RecipeTests(unittest.TestCase):
             "[conf]\ntools.cmake.cmaketoolchain:generator=Ninja\n"
             "tools.system.package_manager:mode=report\n"
         )
-        for version in ("18.1.8", "19.1.7"):
+        for version in ("18.1.8", "19.1.7", "22.1.0"):
             subprocess.run(
                 ["conan", "export", "recipes/clang-cpp-system", "--version", version],
                 cwd=REPO, env=cls.env, text=True, capture_output=True, check=True,
@@ -51,7 +51,7 @@ class RecipeTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stderr
 
-    def graph(self, *args, llvm_version="19.1.7", success=True):
+    def graph(self, *args, llvm_version=None, success=True):
         options = ["-o", f"&:llvm_version={llvm_version}"] if llvm_version else []
         result = self.conan(
             "graph", "info", ".", "-pr:h", str(self.profile), "-pr:b", str(self.profile),
@@ -68,12 +68,15 @@ class RecipeTests(unittest.TestCase):
                     if dep["ref"].startswith("clang-cpp-system/19.1.7#")}
         self.assertEqual(wrappers, {("host", "False"), ("build", "True")})
 
-    def test_exact_llvm_version_required(self):
-        self.assertIn("exact installed LLVM release", self.graph(llvm_version=None, success=False))
+    def test_explicit_llvm_version_must_be_supported_and_exact(self):
         self.assertIn("exact installed LLVM release", self.graph(llvm_version="19", success=False))
+        self.assertIn("exact installed LLVM release", self.graph(llvm_version="0", success=False))
         self.assertIn("LLVM 15 through 21", self.graph(llvm_version="14.0.6", success=False))
+        self.assertIn("exact installed LLVM release", self.graph("-s:h", "os=Macos")["0"]["info_invalid"])
 
     def test_package_identity(self):
+        self.assertEqual(self.graph()["0"]["package_id"],
+                         self.graph(llvm_version="19.1.7")["0"]["package_id"])
         ids = {
             self.graph()["0"]["package_id"],
             self.graph(llvm_version="18.1.8")["0"]["package_id"],
@@ -102,16 +105,25 @@ class RecipeTests(unittest.TestCase):
         )
         graph_args = ("graph", "info", str(consumer), "-pr:h", str(self.profile),
                       "-pr:b", str(self.profile), "--no-remote", "--format=json")
-        self.assertIn("exact installed LLVM release", self.conan(*graph_args, success=False))
         ids = set()
-        for llvm_version in ("19.1.7", "18.1.8"):
-            output = self.conan(*graph_args, "-o", f"adaptivecpp/*:llvm_version={llvm_version}")
+        for options, llvm_version in (([], "19.1.7"),
+                                      (["-o", "adaptivecpp/*:llvm_version=18.1.8"], "18.1.8")):
+            output = self.conan(*graph_args, *options)
             nodes = json.loads(output)["graph"]["nodes"]
             self.assertTrue(any(node["context"] == "build" and
                                 node["ref"].startswith(f"clang-cpp-system/{llvm_version}#")
                                 for node in nodes.values()))
             ids.add(nodes["0"]["package_id"])
         self.assertEqual(len(ids), 2, "Applications must track their LLVM/compiler package variant")
+
+    def test_lockfile_selects_older_cached_llvm(self):
+        lockfile = self.root / "llvm.lock"
+        self.conan(
+            "lock", "create", ".", "-pr:h", str(self.profile), "-pr:b", str(self.profile),
+            "--no-remote", f"--lockfile-out={lockfile}", "-o", "&:llvm_version=18.1.8",
+        )
+        graph = self.graph(f"--lockfile={lockfile}")
+        self.assertEqual(graph["0"]["package_id"], self.graph(llvm_version="18.1.8")["0"]["package_id"])
 
     def test_cross_build_rejected(self):
         self.assertTrue(self.graph("-s:h", "arch=armv8")["0"]["invalid_build"])
@@ -124,7 +136,7 @@ class RecipeTests(unittest.TestCase):
             shutil.copy(REPO / filename, source)
         self.conan(
             "install", ".", "-pr:h", str(self.profile), "-pr:b", str(self.profile),
-            "--build=missing", "--no-remote", "-of", str(output), "-o", "&:llvm_version=19.1.7",
+            "--build=missing", "--no-remote", "-of", str(output),
             cwd=source,
         )
         generators = output / "build" / "conan" / "Release" / "generators"

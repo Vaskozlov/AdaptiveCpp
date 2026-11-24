@@ -23,9 +23,11 @@ class AdaptiveCppTestConan(ConanFile):
 
     def build(self):
         options = self.dependencies["adaptivecpp"].options
+        llvm_version = (self.dependencies["clang-cpp-system"].ref.version
+                        if self.settings.os == "Linux" else options.llvm_version)
         cmake = CMake(self)
         cmake.configure(variables={
-            "EXPECTED_LLVM_VERSION": str(options.llvm_version),
+            "EXPECTED_LLVM_VERSION": str(llvm_version),
             "EXPECT_DRIVER_HEADER": bool(options.with_cuda),
         })
         cmake.build()

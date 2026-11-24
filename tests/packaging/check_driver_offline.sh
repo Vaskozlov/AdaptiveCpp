@@ -25,8 +25,6 @@ compiler.version=19
 compiler.libcxx=libstdc++11
 compiler.cppstd=17
 build_type=Release
-[options]
-adaptivecpp/*:llvm_version=19.1.7
 [conf]
 tools.build:compiler_executables={"c": "/usr/bin/clang-19", "cpp": "/usr/bin/clang++-19"}
 tools.cmake.cmaketoolchain:generator=Ninja
@@ -39,7 +37,7 @@ EOF
 
 python3 tests/packaging/test_recipe.py
 export ACPP_APPDB_DIR=/work/appdb
-conan export recipes/clang-cpp-system --version=19.1.7
+conan export recipes/clang-cpp-system --version="$(/usr/lib/llvm-19/bin/llvm-config --version)"
 conan create . -pr:h /work/profile -pr:b /work/profile --build=missing --no-remote
 package_version=$(conan inspect . --format=json | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
 

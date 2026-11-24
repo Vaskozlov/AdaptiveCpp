@@ -58,15 +58,21 @@ class AdaptiveCppConan(ConanFile):
     def layout(self):
         cmake_layout(self, build_folder="build/conan")
 
-    @property
-    def _llvm_version_error(self):
-        version = str(self.options.llvm_version)
+    @staticmethod
+    def _check_llvm_version(version):
         if not re.fullmatch(r"\d+\.\d+\.\d+", version):
-            return ("Set llvm_version to the exact installed LLVM release, e.g. "
-                    "-o '&:llvm_version=19.1.7'. It is part of the binary package ID.")
+            raise ConanInvalidConfiguration(
+                "Set llvm_version to the exact installed LLVM release, e.g. "
+                "-o '&:llvm_version=19.1.7'"
+            )
         if not 15 <= int(version.split(".")[0]) <= 21:
-            return "The full compiler profile requires supported LLVM 15 through 21"
-        return None
+            raise ConanInvalidConfiguration("The full compiler profile requires LLVM 15 through 21")
+
+    @property
+    def _llvm_version(self):
+        if self._with_system_llvm:
+            return str(self.dependencies["clang-cpp-system"].ref.version)
+        return str(self.options.llvm_version)
 
     @property
     def _with_system_llvm(self):
@@ -74,10 +80,12 @@ class AdaptiveCppConan(ConanFile):
 
     def requirements(self):
         if self._with_system_llvm:
-            version_error = self._llvm_version_error
-            if version_error:
-                raise ConanInvalidConfiguration(version_error)
-            self.requires(f"clang-cpp-system/{self.options.llvm_version}",
+            version = str(self.options.llvm_version)
+            if version == "None":
+                version = "[>=15 <22]"
+            else:
+                self._check_llvm_version(version)
+            self.requires(f"clang-cpp-system/{version}",
                           headers=False, libs=False, run=True, package_id_mode="full_mode")
 
     def build_requirements(self):
@@ -86,19 +94,17 @@ class AdaptiveCppConan(ConanFile):
 
     def system_requirements(self):
         if self._with_system_llvm and not self.options.package_llvm_tools:
-            major = str(self.options.llvm_version).split(".")[0]
+            major = self._llvm_version.split(".")[0]
             Apt(self).install([f"llvm-{major}", f"lld-{major}"], check=True)
 
     def validate(self):
         if self.settings.os not in ("Linux", "Macos"):
             raise ConanInvalidConfiguration("This recipe supports native Linux and macOS builds")
-        version_error = self._llvm_version_error
-        if version_error:
-            raise ConanInvalidConfiguration(version_error)
-        if self._with_system_llvm:
-            llvm = self.dependencies["clang-cpp-system"].ref.version
-            if str(llvm) != str(self.options.llvm_version):
-                raise ConanInvalidConfiguration("clang-cpp-system must match AdaptiveCpp's llvm_version")
+        llvm_version = self._llvm_version
+        self._check_llvm_version(llvm_version)
+        requested_version = str(self.options.llvm_version)
+        if requested_version != "None" and requested_version != llvm_version:
+            raise ConanInvalidConfiguration("clang-cpp-system must match AdaptiveCpp's llvm_version")
         if self.settings.compiler.get_safe("cppstd"):
             check_min_cppstd(self, "17")
 
@@ -108,6 +114,11 @@ class AdaptiveCppConan(ConanFile):
                 "Cross-building this recipe is not supported: target LLVM libraries "
                 "and matching build-host bitcode tools must be configured separately"
             )
+
+    def package_id(self):
+        if self.info.settings.os == "Linux":
+            # The resolved clang-cpp-system reference determines the exact release.
+            self.info.options.rm_safe("llvm_version")
 
     @property
     def _build_driver_tests(self):
@@ -128,7 +139,7 @@ class AdaptiveCppConan(ConanFile):
             "WITH_VULKAN_BACKEND": False,
             "WITH_METAL_BACKEND": False,
             "ACPP_ALLOW_DOWNLOADS": False,
-            "ACPP_EXPECTED_LLVM_VERSION": str(self.options.llvm_version),
+            "ACPP_EXPECTED_LLVM_VERSION": self._llvm_version,
             "ACPP_PACKAGE_LLVM_TOOLS": bool(self.options.package_llvm_tools),
             "ACPP_CONFIG_FILE_GLOBAL_INSTALLATION": False,
             "ACPP_FILESYSTEM_SEARCH_OPTIONS": "Final",
