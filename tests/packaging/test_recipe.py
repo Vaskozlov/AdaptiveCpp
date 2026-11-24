@@ -28,55 +28,67 @@ class RecipeTests(unittest.TestCase):
             "compiler.version=19\ncompiler.libcxx=libstdc++11\n"
             "compiler.cppstd=17\nbuild_type=Release\n"
             "[conf]\ntools.cmake.cmaketoolchain:generator=Ninja\n"
+            "tools.system.package_manager:mode=report\n"
         )
+        for version in ("18.1.8", "19.1.7"):
+            subprocess.run(
+                ["conan", "export", "recipes/clang-cpp-system", "--version", version],
+                cwd=REPO, env=cls.env, text=True, capture_output=True, check=True,
+            )
 
     @classmethod
     def tearDownClass(cls):
         cls.temp.cleanup()
 
-    def conan(self, *args):
+    def conan(self, *args, cwd=REPO, success=True):
         result = subprocess.run(
-            ["conan", *args], cwd=REPO, env=self.env,
+            ["conan", *args], cwd=cwd, env=self.env,
             text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        return result.stdout
+        if success:
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return result.stdout
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stderr
 
-    def graph(self, *args, llvm_version="19.1.7"):
+    def graph(self, *args, llvm_version="19.1.7", success=True):
         options = ["-o", f"&:llvm_version={llvm_version}"] if llvm_version else []
         result = self.conan(
             "graph", "info", ".", "-pr:h", str(self.profile), "-pr:b", str(self.profile),
-            "--no-remote", "--format=json", *options, *args,
+            "--no-remote", "--format=json", *options, *args, success=success,
         )
-        return json.loads(result)["graph"]["nodes"]["0"]
+        return json.loads(result)["graph"]["nodes"] if success else result
 
     def test_default_configuration(self):
-        node = self.graph()
+        nodes = self.graph()
+        node = nodes["0"]
         self.assertIsNone(node["info_invalid"])
         self.assertEqual(node["options"]["with_cuda"], "True")
-        self.assertFalse(node["dependencies"])
+        wrappers = {(dep["context"], dep["options"]["development"]) for dep in nodes.values()
+                    if dep["ref"].startswith("clang-cpp-system/19.1.7#")}
+        self.assertEqual(wrappers, {("host", "False"), ("build", "True")})
 
     def test_exact_llvm_version_required(self):
-        self.assertIn("exact installed LLVM release", self.graph(llvm_version=None)["info_invalid"])
-        self.assertIn("exact installed LLVM release", self.graph(llvm_version="19")["info_invalid"])
-        self.assertIn("LLVM 15 through 21", self.graph(llvm_version="14.0.6")["info_invalid"])
+        self.assertIn("exact installed LLVM release", self.graph(llvm_version=None, success=False))
+        self.assertIn("exact installed LLVM release", self.graph(llvm_version="19", success=False))
+        self.assertIn("LLVM 15 through 21", self.graph(llvm_version="14.0.6", success=False))
 
     def test_package_identity(self):
         ids = {
-            self.graph()["package_id"],
-            self.graph(llvm_version="18.1.8")["package_id"],
-            self.graph("-o", "&:with_cuda=False")["package_id"],
-            self.graph("-o", "&:package_llvm_tools=False")["package_id"],
+            self.graph()["0"]["package_id"],
+            self.graph(llvm_version="18.1.8")["0"]["package_id"],
+            self.graph("-o", "&:with_cuda=False")["0"]["package_id"],
+            self.graph("-o", "&:package_llvm_tools=False")["0"]["package_id"],
         }
         self.assertEqual(len(ids), 4, "LLVM and payload variants must not share binaries")
 
     def test_invalid_platform_and_cpp_standard(self):
-        self.assertIn("native Linux and macOS", self.graph("-s:h", "os=Windows")["info_invalid"])
-        self.assertTrue(self.graph("-s:h", "compiler.cppstd=14")["info_invalid"])
+        self.assertIn("native Linux and macOS", self.graph("-s:h", "os=Windows")["0"]["info_invalid"])
+        self.assertTrue(self.graph("-s:h", "compiler.cppstd=14")["0"]["info_invalid"])
 
     def test_consumers_track_llvm_variant(self):
         self.conan("export", ".")
-        reference = self.graph()["ref"]
+        reference = self.graph()["0"]["ref"]
         consumer = self.root / "consumer"
         consumer.mkdir()
         (consumer / "conanfile.py").write_text(
@@ -85,26 +97,35 @@ class RecipeTests(unittest.TestCase):
             "    settings = 'os', 'arch', 'compiler', 'build_type'\n"
             "    package_type = 'application'\n"
             f"    requires = '{reference}'\n"
+            "    def build_requirements(self):\n"
+            "        self.tool_requires('clang-cpp-system/<host_version>', options={'development': True})\n"
         )
+        graph_args = ("graph", "info", str(consumer), "-pr:h", str(self.profile),
+                      "-pr:b", str(self.profile), "--no-remote", "--format=json")
+        self.assertIn("exact installed LLVM release", self.conan(*graph_args, success=False))
         ids = set()
         for llvm_version in ("19.1.7", "18.1.8"):
-            output = self.conan(
-                "graph", "info", str(consumer), "-pr:h", str(self.profile),
-                "-pr:b", str(self.profile), "--no-remote", "--format=json",
-                "-o", f"adaptivecpp/*:llvm_version={llvm_version}",
-            )
-            ids.add(json.loads(output)["graph"]["nodes"]["0"]["package_id"])
+            output = self.conan(*graph_args, "-o", f"adaptivecpp/*:llvm_version={llvm_version}")
+            nodes = json.loads(output)["graph"]["nodes"]
+            self.assertTrue(any(node["context"] == "build" and
+                                node["ref"].startswith(f"clang-cpp-system/{llvm_version}#")
+                                for node in nodes.values()))
+            ids.add(nodes["0"]["package_id"])
         self.assertEqual(len(ids), 2, "Applications must track their LLVM/compiler package variant")
 
     def test_cross_build_rejected(self):
-        self.assertTrue(self.graph("-s:h", "arch=armv8")["invalid_build"])
+        self.assertTrue(self.graph("-s:h", "arch=armv8")["0"]["invalid_build"])
 
     def test_local_generation_without_remotes(self):
         output = self.root / "local"
+        source = self.root / "local-source"
+        source.mkdir()
+        for filename in ("conanfile.py", "CMakeLists.txt"):
+            shutil.copy(REPO / filename, source)
         self.conan(
             "install", ".", "-pr:h", str(self.profile), "-pr:b", str(self.profile),
-            "--no-remote", "-of", str(output), "-o", "&:llvm_version=19.1.7",
-            "-c", "tools.cmake.cmaketoolchain:user_presets=",
+            "--build=missing", "--no-remote", "-of", str(output), "-o", "&:llvm_version=19.1.7",
+            cwd=source,
         )
         generators = output / "build" / "conan" / "Release" / "generators"
         toolchain = (generators / "conan_toolchain.cmake").read_text()

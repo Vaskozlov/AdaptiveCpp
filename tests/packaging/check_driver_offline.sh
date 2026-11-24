@@ -39,7 +39,8 @@ EOF
 
 python3 tests/packaging/test_recipe.py
 export ACPP_APPDB_DIR=/work/appdb
-conan create . -pr:h /work/profile -pr:b /work/profile --no-remote
+conan export recipes/clang-cpp-system --version=19.1.7
+conan create . -pr:h /work/profile -pr:b /work/profile --build=missing --no-remote
 package_version=$(conan inspect . --format=json | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
 
 # Test the unmodified source build too: driver-only mode alone must choose
@@ -103,6 +104,7 @@ dpkg-deb --contents "$output_dir/AdaptiveCpp-$package_version-Linux-Development.
 grep -q './usr/lib/hipSYCL/ext/llvm/bin/llc' "$output_dir/runtime-contents.txt"
 grep -q './usr/share/licenses/AdaptiveCpp/LLVM-LICENSE.txt' "$output_dir/runtime-contents.txt"
 grep -q './usr/bin/acpp' "$output_dir/development-contents.txt"
+grep -q './usr/include/AdaptiveCpp/cuda-driver/cuda.h' "$output_dir/development-contents.txt"
 dpkg-deb -f "$output_dir/AdaptiveCpp-$package_version-Linux-Runtime.deb" Depends \
   > "$output_dir/runtime-dependencies.txt"
 grep -q 'libllvm19' "$output_dir/runtime-dependencies.txt"

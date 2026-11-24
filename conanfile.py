@@ -1,6 +1,6 @@
 """Conan 2 packaging for native generic/CPU and toolkit-free NVIDIA builds.
 
-LLVM/Clang and OpenMP are supplied by the build and deployment environment.
+LLVM/Clang and OpenMP are supplied by system packages.
 See doc/install-conan.md for profiles, binary compatibility and CPack usage.
 """
 
@@ -13,6 +13,7 @@ from conan.tools.build import check_min_cppstd, cross_building
 from conan.tools.cmake import CMake, CMakeToolchain, cmake_layout
 from conan.tools.env import Environment
 from conan.tools.files import copy, load
+from conan.tools.system.package_manager import Apt
 
 
 class AdaptiveCppConan(ConanFile):
@@ -57,19 +58,47 @@ class AdaptiveCppConan(ConanFile):
     def layout(self):
         cmake_layout(self, build_folder="build/conan")
 
+    @property
+    def _llvm_version_error(self):
+        version = str(self.options.llvm_version)
+        if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+            return ("Set llvm_version to the exact installed LLVM release, e.g. "
+                    "-o '&:llvm_version=19.1.7'. It is part of the binary package ID.")
+        if not 15 <= int(version.split(".")[0]) <= 21:
+            return "The full compiler profile requires supported LLVM 15 through 21"
+        return None
+
+    @property
+    def _with_system_llvm(self):
+        return self.settings.os == "Linux"
+
+    def requirements(self):
+        if self._with_system_llvm:
+            version_error = self._llvm_version_error
+            if version_error:
+                raise ConanInvalidConfiguration(version_error)
+            self.requires(f"clang-cpp-system/{self.options.llvm_version}",
+                          headers=False, libs=False, run=True, package_id_mode="full_mode")
+
+    def build_requirements(self):
+        if self._with_system_llvm and not cross_building(self):
+            self.tool_requires("clang-cpp-system/<host_version>", options={"development": True})
+
+    def system_requirements(self):
+        if self._with_system_llvm and not self.options.package_llvm_tools:
+            major = str(self.options.llvm_version).split(".")[0]
+            Apt(self).install([f"llvm-{major}", f"lld-{major}"], check=True)
+
     def validate(self):
         if self.settings.os not in ("Linux", "Macos"):
             raise ConanInvalidConfiguration("This recipe supports native Linux and macOS builds")
-        llvm_version = str(self.options.llvm_version)
-        if not re.fullmatch(r"\d+\.\d+\.\d+", llvm_version):
-            raise ConanInvalidConfiguration(
-                "Set llvm_version to the exact installed LLVM release, e.g. "
-                "-o '&:llvm_version=19.1.7'. It is part of the binary package ID."
-            )
-        if not 15 <= int(llvm_version.split(".")[0]) <= 21:
-            raise ConanInvalidConfiguration(
-                "The full compiler profile requires supported LLVM 15 through 21"
-            )
+        version_error = self._llvm_version_error
+        if version_error:
+            raise ConanInvalidConfiguration(version_error)
+        if self._with_system_llvm:
+            llvm = self.dependencies["clang-cpp-system"].ref.version
+            if str(llvm) != str(self.options.llvm_version):
+                raise ConanInvalidConfiguration("clang-cpp-system must match AdaptiveCpp's llvm_version")
         if self.settings.compiler.get_safe("cppstd"):
             check_min_cppstd(self, "17")
 

@@ -37,7 +37,7 @@ class AdaptiveCppSDKTest(ConanFile):
             self.run(f'"{executable}"', env="conanrun")
             # Exercise the .cmd entry point as well as native CMake integration.
             omp_executable = os.path.join(self.build_folder, "sdk_test_omp.exe")
-            self.run(cmd_args_to_string(self, ["acpp", "--acpp-targets=omp", "-O2",
+            self.run(cmd_args_to_string(["acpp", "--acpp-targets=omp", "-O2",
                      os.path.join(self.source_folder, "main.cpp"), "-o", omp_executable]),
                      env=["conanbuild", "conanrun"])
             self.run(f'"{omp_executable}"', env="conanrun")

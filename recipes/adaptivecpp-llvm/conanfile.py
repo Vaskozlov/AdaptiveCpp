@@ -152,7 +152,7 @@ class AdaptiveCppLLVMConan(ConanFile):
 
     def _cmake(self, *args):
         executable = self.conf.get("tools.cmake:cmake_program", default="cmake")
-        self.run(cmd_args_to_string(self, [executable, *args]))
+        self.run(cmd_args_to_string([executable, *args]))
 
     def build(self):
         cmake = CMake(self)
@@ -160,7 +160,7 @@ class AdaptiveCppLLVMConan(ConanFile):
         cmake.build()
         if self.options.with_cuda and not self.conf.get(
                 "tools.build:skip_test", default=False, check_type=bool):
-            self.run(cmd_args_to_string(self, ["ctest", "--test-dir",
+            self.run(cmd_args_to_string(["ctest", "--test-dir",
                      os.path.join(self.build_folder, "tools", "AdaptiveCpp"),
                      "-C", "Release", "--output-on-failure", "--no-tests=error"]))
         # One install tree feeds both Conan and the installer, including LLVM's

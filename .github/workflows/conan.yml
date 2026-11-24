@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - 'conanfile.py'
+      - 'recipes/**'
       - 'CMakeLists.txt'
       - 'cmake/**'
       - 'src/**'
@@ -17,6 +18,7 @@ on:
   pull_request:
     paths:
       - 'conanfile.py'
+      - 'recipes/**'
       - 'CMakeLists.txt'
       - 'cmake/**'
       - 'src/**'

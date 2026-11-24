@@ -20,10 +20,19 @@ bootstrap or dependency download hidden inside CMake.
 Use Conan **2.8 or newer**, CMake **3.23 or newer** for preset support, a C++17
 compiler, Python 3, and a supported LLVM/Clang **15–21 release** with development
 headers, OpenMP, the LLVM host and NVPTX targets, `llvm-link`, `llc`, `opt`, and
-LLD. These are system prerequisites, supplied by your build image or toolchain
-profile. The recipe does not install system packages or fetch/build LLVM.
-Linux and macOS native builds are supported. Cross-building is rejected with
-an explanation rather than using target LLVM executables on the build host.
+LLD. Linux uses the local `clang-cpp-system` recipe to track the exact LLVM
+release in the dependency graph. It checks for matching LLVM, Clang, LLD, and
+OpenMP build packages on Debian and Ubuntu. Runtime consumers need only the
+shared libraries, plus the LLVM tools if `package_llvm_tools=False`. Conan
+checks system packages by default. On other Linux distributions and macOS,
+provide the toolchain through your build environment.
+
+With a custom LLVM installation on Debian or Ubuntu, the profile can set
+`clang-cpp-system/*:tools.system.package_manager:mode=report` under `[conf]`
+to use that installation in place of the distribution packages. If using
+`package_llvm_tools=False`, apply the same setting to `adaptivecpp/*`. Set
+`user.adaptivecpp:llvm_dir` to its LLVM CMake directory if CMake needs a
+discovery hint. CMake still checks the exact LLVM release.
 
 For example, prepare a Debian 13 machine with LLVM 19:
 
@@ -55,16 +64,14 @@ adaptivecpp/*:llvm_version=19.1.7
 tools.build:compiler_executables={"c": "/usr/bin/clang-19", "cpp": "/usr/bin/clang++-19"}
 tools.cmake.cmaketoolchain:generator=Ninja
 tools.build:jobs=4
-user.adaptivecpp:llvm_dir=/usr/lib/llvm-19/lib/cmake/llvm
 ```
 
 Use `arch=armv8` on AArch64. Check the actual installed release with
 `/usr/lib/llvm-19/bin/llvm-config --version`. `llvm_version` is required and
 must contain the full version: CMake checks the discovered LLVM version against
-it. `user.adaptivecpp:llvm_dir` is a machine-specific discovery hint, not part
-of the package identity. If omitted, normal CMake LLVM discovery is used, with
-the same version check. The compiler in `[settings]` and
-`tools.build:compiler_executables` must describe the same compiler.
+it. Use the same profile for the AdaptiveCpp package and its consumers. The
+compiler in `[settings]` and `tools.build:compiler_executables` must describe
+the same compiler.
 
 For macOS, use `os=Macos`, the appropriate architecture, `compiler.libcxx=libc++`,
 and paths to a supported LLVM installation. AppleClang can build the runtime,
@@ -75,7 +82,8 @@ and Clang development libraries. Set OpenMP/LLD hints through
 ## Create a Conan package
 
 ```sh
-conan create . -pr:h /path/to/linux-llvm19 -pr:b /path/to/linux-llvm19 --no-remote
+conan export recipes/clang-cpp-system --version="$(/usr/lib/llvm-19/bin/llvm-config --version)"
+conan create . -pr:h /path/to/linux-llvm19 -pr:b /path/to/linux-llvm19 --build=missing --no-remote
 ```
 
 The package version comes from `CMakeLists.txt`. Conan recipe/source revisions
@@ -104,8 +112,8 @@ binary variant used for its headers and generated kernels.
 
 The package includes both Runtime and Development components, licenses,
 compiler configuration, backend plugins, JIT libraries, bitcode and CMake
-integration. Runtime plugins are loaded dynamically; they are not all added to
-consumers' link lines.
+integration. Driver-only packages install `cuda.h` in
+`include/AdaptiveCpp/cuda-driver` for native driver API consumers.
 
 The LLVM license notice is copied alongside bundled tools. For a custom LLVM
 layout, set `ACPP_LLVM_LICENSE_FILE` through
@@ -113,12 +121,9 @@ layout, set `ACPP_LLVM_LICENSE_FILE` through
 it. On macOS, installed copies of the tools receive the system LLVM library
 search paths and a new ad-hoc signature.
 
-LLVM/Clang and OpenMP remain **external system dependencies**. Bundling the three
-LLVM tools does not bundle LLVM shared libraries, Clang, its headers or Python.
-Install compatible system packages on consumers and execution machines. Native
-system LLVM paths are retained; use a matching installation layout, or configure
-AdaptiveCpp's compiler/tool overrides when moving to another layout. The
-Conan package is not a complete relocatable LLVM SDK.
+System LLVM paths are retained in the package. Use the same installation
+layout for downstream builds and deployment, or configure AdaptiveCpp's
+compiler and tool overrides when moving to another layout.
 
 An exact LLVM version does not describe distribution patches, C++ runtime or
 glibc compatibility. Use separate profiles and binary channels for incompatible
@@ -143,11 +148,14 @@ from conan.tools.cmake import cmake_layout
 class Application(ConanFile):
     settings = "os", "arch", "compiler", "build_type"
     requires = "adaptivecpp/25.10.0"
-    default_options = {"adaptivecpp/*:llvm_version": "19.1.7"}
     generators = "CMakeToolchain", "CMakeDeps", "VirtualRunEnv"
 
     def layout(self):
         cmake_layout(self)
+
+    def build_requirements(self):
+        if self.settings.os == "Linux":
+            self.tool_requires("clang-cpp-system/<host_version>", options={"development": True})
 ```
 
 Keep the normal AdaptiveCpp CMake API:
@@ -161,11 +169,17 @@ add_sycl_to_target(TARGET app)
 
 Conan exposes the installed CMake directory and sets `cmake_find_mode=none`.
 This preserves `add_sycl_to_target()`, its compiler launcher, and the
-`AdaptiveCpp::acpp-rt` target. A replacement generated by CMakeDeps would omit
-the compiler integration. `test_package` is a complete working consumer example.
-Generate and use the consumer's CMake presets with `conan install .` and
-`cmake --list-presets`. For release consumers, use Conan lockfiles to pin recipe
-revisions and retain the matching profiles and build image alongside the lockfile.
+`AdaptiveCpp::acpp-rt` target. On Linux the consumer's build requirement
+checks the development packages for the LLVM release inherited from
+AdaptiveCpp. This also covers builds against a cached AdaptiveCpp binary.
+`test_package` is a complete consumer example.
+The native config exports `ACPP_LLVM_VERSION`, a discovery hint in
+`ACPP_LLVM_CMAKE_DIR`, and `ACPP_CUDA_DRIVER_INCLUDE_DIR` for driver-only
+packages. Pass the same profile when installing the consumer from the local
+cache. For example, use `conan install . -pr:h /path/to/linux-llvm19 -pr:b
+/path/to/linux-llvm19 --no-remote` and `cmake --list-presets`. For release
+consumers, use Conan lockfiles to pin recipe revisions and retain the matching
+profiles and build image alongside the lockfile.
 
 The package can also be a `tool_requires` when a native build needs `acpp` on
 its build environment's PATH. Applications that link the AdaptiveCpp runtime

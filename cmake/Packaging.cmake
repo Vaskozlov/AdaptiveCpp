@@ -24,9 +24,17 @@ if(WITH_SSCP_COMPILER AND ACPP_PACKAGE_LLVM_TOOLS)
       if(APPLE)
         # Copied Homebrew tools use @executable_path/../lib for libLLVM, which
         # no longer points at LLVM after installation into our runtime layout.
+        # LLD may come from a separate keg with its own shared libraries.
+        get_filename_component(tool_bin_dir "${ACPP_${tool}_PATH}" DIRECTORY)
+        get_filename_component(tool_lib_dir "${tool_bin_dir}/../lib" ABSOLUTE)
+        set(tool_library_dirs "${LLVM_LIBRARY_DIRS}")
+        if(IS_DIRECTORY "${tool_lib_dir}")
+          list(APPEND tool_library_dirs "${tool_lib_dir}")
+        endif()
+        list(REMOVE_DUPLICATES tool_library_dirs)
         install(CODE "
           set(ACPP_PACKAGED_LLVM_TOOL \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/lib/hipSYCL/ext/llvm/bin/${tool_name}\")
-          set(ACPP_LLVM_LIBRARY_DIRS \"${LLVM_LIBRARY_DIRS}\")
+          set(ACPP_LLVM_LIBRARY_DIRS \"${tool_library_dirs}\")
           include(\"${ACPP_SOURCE_ROOT}/cmake/PrepareLLVMTool.cmake\")
         " COMPONENT Runtime)
       endif()
