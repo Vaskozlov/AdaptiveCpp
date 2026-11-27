@@ -16,8 +16,12 @@ entry, rather than a settings-dependent download in `source()`.
 The initial profile targets **native Windows x86_64, Release, Clang 19,
 VS 2022/v143, dynamic Microsoft runtime (/MD)**. Other architectures, Debug,
 static CRT, different compiler majors and cross-builds are rejected explicitly.
-The [Linux/macOS recipe](install-conan.md) keeps its external LLVM design and
-CPack's Runtime/Development DEBs.
+On Windows, the generic and accelerated OpenMP flows require AdaptiveCpp's
+compiler passes to be linked into Clang and LLVM tools. The integrated SDK
+builds those tools from the LLVM release pinned in its recipe. The system
+LLVM used to bootstrap that build is selected independently through the
+compiler path below. The [Linux/macOS recipe](install-conan.md) uses the
+shared index's external LLVM package for the SDK itself.
 
 ## Prerequisites
 

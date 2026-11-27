@@ -4,6 +4,7 @@ set -eu
 
 source_dir=${1:-/src}
 output_dir=${2:-/output}
+recipe_index=${3:-/recipe-index}
 mkdir -p /work/source "$output_dir"
 # Keep the bind-mounted checkout read-only and exclude local build artifacts.
 tar -C "$source_dir" --exclude=.git --exclude='build*' --exclude=__pycache__ \
@@ -16,6 +17,7 @@ case "$(uname -m)" in
   x86_64) conan_arch=x86_64 ;;
   *) echo 'Unsupported validation architecture' >&2; exit 1 ;;
 esac
+llvm_version=$(/usr/lib/llvm-19/bin/llvm-config --version)
 cat > /work/profile <<EOF
 [settings]
 os=Linux
@@ -25,11 +27,12 @@ compiler.version=19
 compiler.libcxx=libstdc++11
 compiler.cppstd=17
 build_type=Release
+[options]
+adaptivecpp/*:llvm_version=$llvm_version
 [conf]
 tools.build:compiler_executables={"c": "/usr/bin/clang-19", "cpp": "/usr/bin/clang++-19"}
 tools.cmake.cmaketoolchain:generator=Ninja
 tools.build:jobs=2
-user.adaptivecpp:llvm_dir=/usr/lib/llvm-19/lib/cmake/llvm
 [buildenv]
 CTEST_OUTPUT_ON_FAILURE=1
 OMP_NUM_THREADS=2
@@ -37,7 +40,7 @@ EOF
 
 python3 tests/packaging/test_recipe.py
 export ACPP_APPDB_DIR=/work/appdb
-conan export recipes/clang-cpp-system --version="$(/usr/lib/llvm-19/bin/llvm-config --version)"
+conan export "$recipe_index/recipes/clang-cpp-system/all" --version="$llvm_version"
 conan create . -pr:h /work/profile -pr:b /work/profile --build=missing --no-remote
 package_version=$(conan inspect . --format=json | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
 

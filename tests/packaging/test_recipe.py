@@ -30,9 +30,32 @@ class RecipeTests(unittest.TestCase):
             "[conf]\ntools.cmake.cmaketoolchain:generator=Ninja\n"
             "tools.system.package_manager:mode=report\n"
         )
+        # This test models the shared index's Conan contract without needing
+        # that checkout or LLVM itself. The offline build uses the real recipe.
+        fixture = cls.root / "clang-cpp-system"
+        fixture.mkdir()
+        (fixture / "conanfile.py").write_text(
+            """from conan import ConanFile
+
+class SystemLlvmFixture(ConanFile):
+    name = "clang-cpp-system"
+    settings = "os", "arch"
+    options = {"development": [True, False], "runtime_tools": [True, False]}
+    default_options = {"development": False, "runtime_tools": False}
+    package_type = "shared-library"
+
+    def package_info(self):
+        # Model a stale cached recipe for the older release.
+        if self.options.development and self.version != "18.1.8":
+            self.cpp_info.set_property("llvm_cmake_dir", "/llvm-fixture/lib/cmake/llvm")
+            self.cpp_info.set_property("clang_executable", "/llvm-fixture/bin/clang++")
+            self.cpp_info.set_property("lld_executable", "/llvm-fixture/bin/ld.lld")
+            self.cpp_info.set_property("openmp_root", "/openmp-fixture")
+"""
+        )
         for version in ("18.1.8", "19.1.7", "22.1.0"):
             subprocess.run(
-                ["conan", "export", "recipes/clang-cpp-system", "--version", version],
+                ["conan", "export", str(fixture), "--version", version],
                 cwd=REPO, env=cls.env, text=True, capture_output=True, check=True,
             )
 
@@ -72,7 +95,20 @@ class RecipeTests(unittest.TestCase):
         self.assertIn("exact installed LLVM release", self.graph(llvm_version="19", success=False))
         self.assertIn("exact installed LLVM release", self.graph(llvm_version="0", success=False))
         self.assertIn("LLVM 15 through 21", self.graph(llvm_version="14.0.6", success=False))
-        self.assertIn("exact installed LLVM release", self.graph("-s:h", "os=Macos")["0"]["info_invalid"])
+
+    def test_macos_uses_external_llvm(self):
+        nodes = self.graph("-s:a", "os=Macos")
+        self.assertIsNone(nodes["0"]["info_invalid"])
+        wrappers = {(dep["context"], dep["options"]["development"]) for dep in nodes.values()
+                    if dep["ref"].startswith("clang-cpp-system/19.1.7#")}
+        self.assertEqual(wrappers, {("host", "False"), ("build", "True")})
+
+    def test_runtime_tools_required_if_not_bundled(self):
+        nodes = self.graph("-o", "&:package_llvm_tools=False")
+        runtime = next(dep for dep in nodes.values()
+                       if dep["ref"].startswith("clang-cpp-system/19.1.7#")
+                       and dep["context"] == "host")
+        self.assertEqual(runtime["options"]["runtime_tools"], "True")
 
     def test_package_identity(self):
         self.assertEqual(self.graph()["0"]["package_id"],
@@ -134,15 +170,28 @@ class RecipeTests(unittest.TestCase):
         source.mkdir()
         for filename in ("conanfile.py", "CMakeLists.txt"):
             shutil.copy(REPO / filename, source)
-        self.conan(
+        install = (
             "install", ".", "-pr:h", str(self.profile), "-pr:b", str(self.profile),
             "--build=missing", "--no-remote", "-of", str(output),
-            cwd=source,
+        )
+        self.assertIn("--update=clang-cpp-system", self.conan(
+            *install, "-o", "&:llvm_version=18.1.8", cwd=source, success=False,
+        ))
+        self.assertIn("Set user.llvm:root", self.conan(
+            *install, "-c", "user.adaptivecpp:llvm_dir=/different-sdk/lib/cmake/llvm",
+            cwd=source, success=False,
+        ))
+        self.conan(
+            *install, "-c", "user.adaptivecpp:llvm_dir=/llvm-fixture/lib/cmake/llvm", cwd=source,
         )
         generators = output / "build" / "conan" / "Release" / "generators"
         toolchain = (generators / "conan_toolchain.cmake").read_text()
         self.assertIn("set(ACPP_ALLOW_DOWNLOADS OFF", toolchain)
         self.assertIn("set(ACPP_EXPECTED_LLVM_VERSION \"19.1.7\"", toolchain)
+        self.assertIn('set(LLVM_DIR "/llvm-fixture/lib/cmake/llvm"', toolchain)
+        self.assertIn('set(CLANG_EXECUTABLE_PATH "/llvm-fixture/bin/clang++"', toolchain)
+        self.assertIn('set(ACPP_LLD_PATH "/llvm-fixture/bin/ld.lld"', toolchain)
+        self.assertIn('set(OpenMP_ROOT "/openmp-fixture"', toolchain)
         self.assertIn("set(ACPP_CUDA_DRIVER_ONLY ON", toolchain)
         self.assertIn("set(CPACK_PACKAGING_INSTALL_PREFIX \"/usr\"", toolchain)
 

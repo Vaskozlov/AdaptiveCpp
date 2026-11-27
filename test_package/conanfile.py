@@ -15,16 +15,14 @@ class AdaptiveCppTestConan(ConanFile):
         self.requires(self.tested_reference_str)
 
     def build_requirements(self):
-        if self.settings.os == "Linux":
-            self.tool_requires("clang-cpp-system/<host_version>", options={"development": True})
+        self.tool_requires("clang-cpp-system/<host_version>", options={"development": True})
 
     def layout(self):
         cmake_layout(self)
 
     def build(self):
         options = self.dependencies["adaptivecpp"].options
-        llvm_version = (self.dependencies["clang-cpp-system"].ref.version
-                        if self.settings.os == "Linux" else options.llvm_version)
+        llvm_version = self.dependencies.host["clang-cpp-system"].ref.version
         cmake = CMake(self)
         cmake.configure(variables={
             "EXPECTED_LLVM_VERSION": str(llvm_version),

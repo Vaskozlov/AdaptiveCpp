@@ -40,6 +40,14 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch the shared Conan index
+        env:
+          CONAN_INDEX_REVISION: "540ed2d38704f78f9dbff511687aee245241b67c"
+        run: |
+          index="$RUNNER_TEMP/conan-index"
+          git init --quiet "$index"
+          git -C "$index" fetch --quiet --depth=1 https://gitlab.vaskozlov.top/conan/index.git "$CONAN_INDEX_REVISION"
+          git -C "$index" checkout --quiet --detach FETCH_HEAD
       - name: Prepare system dependencies and Conan
         run: docker build -t acpp-conan-check tests/packaging
       - name: Build and package with networking disabled
@@ -47,6 +55,7 @@ jobs:
           mkdir -p build-packaging
           docker run --rm --network=none \
             -v "$PWD:/src:ro" -v "$PWD/build-packaging:/output" \
+            -v "$RUNNER_TEMP/conan-index:/recipe-index:ro" \
             acpp-conan-check sh /src/tests/packaging/check_driver_offline.sh
       - uses: actions/upload-artifact@v4
         if: always()

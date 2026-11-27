@@ -13,7 +13,6 @@ from conan.tools.build import check_min_cppstd, cross_building
 from conan.tools.cmake import CMake, CMakeToolchain, cmake_layout
 from conan.tools.env import Environment
 from conan.tools.files import copy, load
-from conan.tools.system.package_manager import Apt
 
 
 class AdaptiveCppConan(ConanFile):
@@ -68,39 +67,29 @@ class AdaptiveCppConan(ConanFile):
         if not 15 <= int(version.split(".")[0]) <= 21:
             raise ConanInvalidConfiguration("The full compiler profile requires LLVM 15 through 21")
 
-    @property
-    def _llvm_version(self):
-        if self._with_system_llvm:
-            return str(self.dependencies["clang-cpp-system"].ref.version)
-        return str(self.options.llvm_version)
-
-    @property
-    def _with_system_llvm(self):
-        return self.settings.os == "Linux"
-
     def requirements(self):
-        if self._with_system_llvm:
+        if self.settings.os in ("Linux", "Macos"):
             version = str(self.options.llvm_version)
             if version == "None":
                 version = "[>=15 <22]"
             else:
                 self._check_llvm_version(version)
-            self.requires(f"clang-cpp-system/{version}",
-                          headers=False, libs=False, run=True, package_id_mode="full_mode")
+            options = {"development": False}
+            if not self.options.package_llvm_tools:
+                options["runtime_tools"] = True
+            self.requires(
+                f"clang-cpp-system/{version}", options=options,
+                headers=False, libs=False, run=True, package_id_mode="full_mode",
+            )
 
     def build_requirements(self):
-        if self._with_system_llvm and not cross_building(self):
+        if self.settings.os in ("Linux", "Macos") and not cross_building(self):
             self.tool_requires("clang-cpp-system/<host_version>", options={"development": True})
-
-    def system_requirements(self):
-        if self._with_system_llvm and not self.options.package_llvm_tools:
-            major = self._llvm_version.split(".")[0]
-            Apt(self).install([f"llvm-{major}", f"lld-{major}"], check=True)
 
     def validate(self):
         if self.settings.os not in ("Linux", "Macos"):
             raise ConanInvalidConfiguration("This recipe supports native Linux and macOS builds")
-        llvm_version = self._llvm_version
+        llvm_version = str(self.dependencies.host["clang-cpp-system"].ref.version)
         self._check_llvm_version(llvm_version)
         requested_version = str(self.options.llvm_version)
         if requested_version != "None" and requested_version != llvm_version:
@@ -116,9 +105,8 @@ class AdaptiveCppConan(ConanFile):
             )
 
     def package_id(self):
-        if self.info.settings.os == "Linux":
-            # The resolved clang-cpp-system reference determines the exact release.
-            self.info.options.rm_safe("llvm_version")
+        # The resolved clang-cpp-system reference determines the exact release.
+        self.info.options.rm_safe("llvm_version")
 
     @property
     def _build_driver_tests(self):
@@ -127,6 +115,25 @@ class AdaptiveCppConan(ConanFile):
         )
 
     def generate(self):
+        llvm = self.dependencies.build["clang-cpp-system"]
+        if llvm.ref.version != self.dependencies.host["clang-cpp-system"].ref.version:
+            raise ConanInvalidConfiguration("The build and runtime LLVM releases must match")
+        llvm_variables = {
+            "LLVM_DIR": llvm.cpp_info.get_property("llvm_cmake_dir"),
+            "CLANG_EXECUTABLE_PATH": llvm.cpp_info.get_property("clang_executable"),
+            "ACPP_LLD_PATH": llvm.cpp_info.get_property("lld_executable"),
+        }
+        if not all(llvm_variables.values()):
+            raise ConanInvalidConfiguration(
+                "The system LLVM recipe did not provide SDK paths. Refresh it from the shared "
+                "Conan index with --update=clang-cpp-system."
+            )
+        legacy_llvm_dir = self.conf.get("user.adaptivecpp:llvm_dir", check_type=str)
+        if legacy_llvm_dir and os.path.realpath(legacy_llvm_dir) != os.path.realpath(llvm_variables["LLVM_DIR"]):
+            raise ConanInvalidConfiguration(
+                "Set user.llvm:root to the LLVM installation prefix in both Conan profiles "
+                "to replace user.adaptivecpp:llvm_dir"
+            )
         tc = CMakeToolchain(self)
         tc.variables.update({
             "ACPP_COMPILER_FEATURE_PROFILE": "full",
@@ -139,7 +146,7 @@ class AdaptiveCppConan(ConanFile):
             "WITH_VULKAN_BACKEND": False,
             "WITH_METAL_BACKEND": False,
             "ACPP_ALLOW_DOWNLOADS": False,
-            "ACPP_EXPECTED_LLVM_VERSION": self._llvm_version,
+            "ACPP_EXPECTED_LLVM_VERSION": str(llvm.ref.version),
             "ACPP_PACKAGE_LLVM_TOOLS": bool(self.options.package_llvm_tools),
             "ACPP_CONFIG_FILE_GLOBAL_INSTALLATION": False,
             "ACPP_FILESYSTEM_SEARCH_OPTIONS": "Final",
@@ -149,9 +156,10 @@ class AdaptiveCppConan(ConanFile):
         })
         # Version discovery precedes project(), hence toolchain loading, in CMake.
         tc.cache_variables["ACPP_VERSION_SUFFIX"] = ""
-        llvm_dir = self.conf.get("user.adaptivecpp:llvm_dir", check_type=str)
-        if llvm_dir:
-            tc.variables["LLVM_DIR"] = llvm_dir.replace("\\", "/")
+        tc.variables.update(llvm_variables)
+        openmp_root = llvm.cpp_info.get_property("openmp_root")
+        if openmp_root:
+            tc.variables["OpenMP_ROOT"] = openmp_root
         tc.generate()
 
     def build(self):
