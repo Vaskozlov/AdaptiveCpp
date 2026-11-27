@@ -21,8 +21,9 @@ Use Conan **2.8 or newer**, CMake **3.23 or newer** for preset support, a C++17
 compiler, Python 3, and a supported LLVM/Clang **15–21 release** with development
 headers, OpenMP, the LLVM host and NVPTX targets, `llvm-link`, `llc`, `opt`, and
 LLD. Linux and macOS use `clang-cpp-system` from the shared Conan
-index to track the exact LLVM release. The wrapper checks development
+index to select an installed LLVM major. The wrapper checks development
 packages while compiling and runtime packages when using a built package.
+The minor and patch release come from the installed SDK.
 The Conan profile can select an independent C++ compiler for building the
 runtime. AdaptiveCpp's compiler plugin and bitcode tools use the LLVM
 installation selected through the wrapper.
@@ -73,33 +74,26 @@ compiler plugin uses the selected upstream LLVM and Clang installation.
 
 ## Create a Conan package
 
-Register the shared index from its checkout, then select the LLVM release
-reported by your installed `llvm-config`. The following commands use Debian 13.
+Register the shared index from its checkout. The following commands use
+Debian 13 with LLVM 19 installed.
 
 ```sh
 git clone https://gitlab.vaskozlov.top/conan/index.git ../conan/index
 conan remote add custom-index ../conan/index
-llvm_version=$(/usr/lib/llvm-19/bin/llvm-config --version)
-conan create . -pr:a /path/to/linux-llvm19 --build=missing -r=custom-index \
-  -o "adaptivecpp/*:llvm_version=$llvm_version"
+conan create . -pr:a /path/to/linux-llvm19 --build=missing -r=custom-index
 ```
 
-On macOS, use the chosen LLVM formula's `llvm-config`, for example
-`"$(brew --prefix llvm@20)/bin/llvm-config" --version`. If the installed
-release is missing from the index's catalog, export that release explicitly.
+The default `clang-cpp-system/system` selects the highest supported installed
+major. You can also select this explicitly with `llvm_version=system`.
+To choose a specific major, add `-o 'adaptivecpp/*:llvm_version=19'`
+or set it in the Conan host profile. Previous values such as `19.1.7`
+also select major 19. To keep development and deployment machines on the
+same installation when they have different sets of LLVM packages, use the
+same explicit major on both.
 
-```sh
-conan export ../conan/index/recipes/clang-cpp-system/all --version="$llvm_version"
-```
-
-When `llvm_version` is omitted, Conan searches the supported range in its
-cache and consults the index if no cached recipe matches. Select the exact
-installed release when using a shared cache or the index. The resolved
-dependency determines the package ID. If the previous in-tree wrapper is in
-your cache, use `--update=clang-cpp-system` to refresh it from the index.
-
-Add `--lockfile-out=conan.lock` to `conan create` to record the dependency
-revisions. Retain the selected system release and the profile with the lockfile.
+Add `--lockfile-out=conan.lock` to `conan create` to record the recipe
+revisions. A lockfile records the recipe graph. Retain the matching system
+image and Conan profile to reproduce the installed SDK and package ID.
 
 The package version comes from `CMakeLists.txt`. Conan recipe/source revisions
 identify changes within that version. Source exports include the bundled
@@ -109,7 +103,7 @@ version suffix keeps local Git branch names and dirty state out of Conan builds.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `llvm_version` | Resolve from the supported range | Select an exact external LLVM release. The resolved system dependency records this release in the package ID. |
+| `llvm_version` | Highest compatible installed major | Select an installed LLVM major from 15 to 21. The system dependency records the installed release in its binary identity. |
 | `with_cuda` | `True` | Toolkit-free NVIDIA driver backend, PTX translator, and embedded libdevice. `False` keeps the full CPU generic compiler. |
 | `package_llvm_tools` | `True` | Install the runtime's copies of `llc`, `opt`, and the LLVM linker. `False` requires matching tools at the configured paths on the execution machine. |
 
@@ -140,15 +134,15 @@ System LLVM paths are retained in the package. Use the same installation
 layout for downstream builds and deployment, or configure AdaptiveCpp's
 compiler and tool overrides when moving to another layout.
 
-An exact LLVM version does not describe distribution patches, C++ runtime or
-glibc compatibility. Use separate profiles and binary channels for incompatible
-system images, for example `adaptivecpp/25.10.0@debian13/stable`. Pin the build
+Distribution patches, the C++ runtime, and glibc can differ within one LLVM
+release. Use separate profiles and binary channels for incompatible system
+images, for example `adaptivecpp/25.10.0@debian13/stable`. Pin the build
 image and Conan version in release infrastructure. Publish the recipe and its
 binaries to your own Conan remote:
 
 ```sh
 conan create . --user=debian13 --channel=stable \
-  -pr:a /path/to/linux-llvm19 -r=custom-index -o "&:llvm_version=$llvm_version"
+  -pr:a /path/to/linux-llvm19 -r=custom-index -o '&:llvm_version=19'
 conan upload 'adaptivecpp/25.10.0@debian13/stable:*' -r company --confirm
 ```
 
@@ -185,7 +179,7 @@ add_sycl_to_target(TARGET app)
 Conan exposes the installed CMake directory and sets `cmake_find_mode=none`.
 This preserves `add_sycl_to_target()`, its compiler launcher, and the
 `AdaptiveCpp::acpp-rt` target. On Linux and macOS the consumer's build requirement
-checks the development packages for the LLVM release inherited from
+checks the development packages for the LLVM selection inherited from
 AdaptiveCpp. This also covers builds against a cached AdaptiveCpp binary.
 `test_package` is a complete consumer example.
 The native config exports `ACPP_LLVM_VERSION`, a discovery hint in
@@ -210,9 +204,9 @@ The local workflow keeps a reviewable CMake build tree:
 
 ```sh
 conan install . -pr:a /path/to/linux-llvm19 -r=custom-index --build=missing \
-  -o "adaptivecpp/*:llvm_version=$llvm_version"
+  -o 'adaptivecpp/*:llvm_version=19'
 conan build . -pr:a /path/to/linux-llvm19 -r=custom-index \
-  -o "adaptivecpp/*:llvm_version=$llvm_version"
+  -o 'adaptivecpp/*:llvm_version=19'
 cpack --config build/conan/Release/CPackConfig.cmake \
   -G DEB -B build/conan/packages
 ```

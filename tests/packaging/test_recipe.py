@@ -44,16 +44,24 @@ class SystemLlvmFixture(ConanFile):
     default_options = {"development": False, "runtime_tools": False}
     package_type = "shared-library"
 
+    def _installed_version(self):
+        release = "18.1.8" if self.version == "18" else "19.1.7"
+        return self.conf.get("user.llvm:test_version", default=release)
+
+    def package_id(self):
+        self.info.conf.define("user.llvm:resolved_version", self._installed_version())
+
     def package_info(self):
+        self.cpp_info.set_property("llvm_version", self._installed_version())
         # Model a stale cached recipe for the older release.
-        if self.options.development and self.version != "18.1.8":
+        if self.options.development and self.version != "18":
             self.cpp_info.set_property("llvm_cmake_dir", "/llvm-fixture/lib/cmake/llvm")
             self.cpp_info.set_property("clang_executable", "/llvm-fixture/bin/clang++")
             self.cpp_info.set_property("lld_executable", "/llvm-fixture/bin/ld.lld")
             self.cpp_info.set_property("openmp_root", "/openmp-fixture")
 """
         )
-        for version in ("18.1.8", "19.1.7", "22.1.0"):
+        for version in ("system", "18", "19"):
             subprocess.run(
                 ["conan", "export", str(fixture), "--version", version],
                 cwd=REPO, env=cls.env, text=True, capture_output=True, check=True,
@@ -88,38 +96,48 @@ class SystemLlvmFixture(ConanFile):
         self.assertIsNone(node["info_invalid"])
         self.assertEqual(node["options"]["with_cuda"], "True")
         wrappers = {(dep["context"], dep["options"]["development"]) for dep in nodes.values()
-                    if dep["ref"].startswith("clang-cpp-system/19.1.7#")}
+                    if dep["ref"].startswith("clang-cpp-system/system#")}
         self.assertEqual(wrappers, {("host", "False"), ("build", "True")})
 
-    def test_explicit_llvm_version_must_be_supported_and_exact(self):
-        self.assertIn("exact installed LLVM release", self.graph(llvm_version="19", success=False))
-        self.assertIn("exact installed LLVM release", self.graph(llvm_version="0", success=False))
-        self.assertIn("LLVM 15 through 21", self.graph(llvm_version="14.0.6", success=False))
+    def test_explicit_system_llvm_matches_default(self):
+        default = self.graph()
+        explicit = self.graph(llvm_version="system")
+        self.assertIsNone(explicit["0"]["info_invalid"])
+        self.assertEqual(explicit["0"]["package_id"], default["0"]["package_id"])
+        self.assertEqual(explicit["0"]["dependencies"], default["0"]["dependencies"])
+
+    def test_explicit_llvm_major(self):
+        major = self.graph(llvm_version="19")
+        self.assertTrue(any(dep["ref"].startswith("clang-cpp-system/19#")
+                            for dep in major.values()))
+        self.assertEqual(major["0"]["package_id"], self.graph(llvm_version="19.1.7")["0"]["package_id"])
+        self.assertIn("Set llvm_version to an installed LLVM major",
+                      self.graph(llvm_version="19.1", success=False))
+        self.assertIn("LLVM 15 through 21", self.graph(llvm_version="14", success=False))
 
     def test_macos_uses_external_llvm(self):
         nodes = self.graph("-s:a", "os=Macos")
         self.assertIsNone(nodes["0"]["info_invalid"])
         wrappers = {(dep["context"], dep["options"]["development"]) for dep in nodes.values()
-                    if dep["ref"].startswith("clang-cpp-system/19.1.7#")}
+                    if dep["ref"].startswith("clang-cpp-system/system#")}
         self.assertEqual(wrappers, {("host", "False"), ("build", "True")})
 
     def test_runtime_tools_required_if_not_bundled(self):
         nodes = self.graph("-o", "&:package_llvm_tools=False")
         runtime = next(dep for dep in nodes.values()
-                       if dep["ref"].startswith("clang-cpp-system/19.1.7#")
+                       if dep["ref"].startswith("clang-cpp-system/system#")
                        and dep["context"] == "host")
         self.assertEqual(runtime["options"]["runtime_tools"], "True")
 
     def test_package_identity(self):
-        self.assertEqual(self.graph()["0"]["package_id"],
-                         self.graph(llvm_version="19.1.7")["0"]["package_id"])
         ids = {
             self.graph()["0"]["package_id"],
-            self.graph(llvm_version="18.1.8")["0"]["package_id"],
+            self.graph(llvm_version="18")["0"]["package_id"],
+            self.graph("-c:a", "user.llvm:test_version=19.1.8")["0"]["package_id"],
             self.graph("-o", "&:with_cuda=False")["0"]["package_id"],
             self.graph("-o", "&:package_llvm_tools=False")["0"]["package_id"],
         }
-        self.assertEqual(len(ids), 4, "LLVM and payload variants must not share binaries")
+        self.assertEqual(len(ids), 5, "LLVM and payload variants must not share binaries")
 
     def test_invalid_platform_and_cpp_standard(self):
         self.assertIn("native Linux and macOS", self.graph("-s:h", "os=Windows")["0"]["info_invalid"])
@@ -142,24 +160,25 @@ class SystemLlvmFixture(ConanFile):
         graph_args = ("graph", "info", str(consumer), "-pr:h", str(self.profile),
                       "-pr:b", str(self.profile), "--no-remote", "--format=json")
         ids = set()
-        for options, llvm_version in (([], "19.1.7"),
-                                      (["-o", "adaptivecpp/*:llvm_version=18.1.8"], "18.1.8")):
+        for options, llvm_version in (([], "system"),
+                                      (["-o", "adaptivecpp/*:llvm_version=18"], "18"),
+                                      (["-c:a", "user.llvm:test_version=19.1.8"], "system")):
             output = self.conan(*graph_args, *options)
             nodes = json.loads(output)["graph"]["nodes"]
             self.assertTrue(any(node["context"] == "build" and
                                 node["ref"].startswith(f"clang-cpp-system/{llvm_version}#")
                                 for node in nodes.values()))
             ids.add(nodes["0"]["package_id"])
-        self.assertEqual(len(ids), 2, "Applications must track their LLVM/compiler package variant")
+        self.assertEqual(len(ids), 3, "Applications must track their LLVM/compiler package variant")
 
-    def test_lockfile_selects_older_cached_llvm(self):
+    def test_lockfile_preserves_explicit_llvm_major(self):
         lockfile = self.root / "llvm.lock"
         self.conan(
             "lock", "create", ".", "-pr:h", str(self.profile), "-pr:b", str(self.profile),
-            "--no-remote", f"--lockfile-out={lockfile}", "-o", "&:llvm_version=18.1.8",
+            "--no-remote", f"--lockfile-out={lockfile}", "-o", "&:llvm_version=18",
         )
-        graph = self.graph(f"--lockfile={lockfile}")
-        self.assertEqual(graph["0"]["package_id"], self.graph(llvm_version="18.1.8")["0"]["package_id"])
+        graph = self.graph(f"--lockfile={lockfile}", llvm_version="18")
+        self.assertEqual(graph["0"]["package_id"], self.graph(llvm_version="18")["0"]["package_id"])
 
     def test_cross_build_rejected(self):
         self.assertTrue(self.graph("-s:h", "arch=armv8")["0"]["invalid_build"])
@@ -175,7 +194,10 @@ class SystemLlvmFixture(ConanFile):
             "--build=missing", "--no-remote", "-of", str(output),
         )
         self.assertIn("--update=clang-cpp-system", self.conan(
-            *install, "-o", "&:llvm_version=18.1.8", cwd=source, success=False,
+            *install, "-o", "&:llvm_version=18", cwd=source, success=False,
+        ))
+        self.assertIn("build and runtime LLVM selections must match", self.conan(
+            *install, "-c:h", "user.llvm:test_version=19.1.8", cwd=source, success=False,
         ))
         self.assertIn("Set user.llvm:root", self.conan(
             *install, "-c", "user.adaptivecpp:llvm_dir=/different-sdk/lib/cmake/llvm",

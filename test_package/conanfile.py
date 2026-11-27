@@ -22,10 +22,10 @@ class AdaptiveCppTestConan(ConanFile):
 
     def build(self):
         options = self.dependencies["adaptivecpp"].options
-        llvm_version = self.dependencies.host["clang-cpp-system"].ref.version
+        llvm_version = self.dependencies.build["clang-cpp-system"].cpp_info.get_property("llvm_version")
         cmake = CMake(self)
         cmake.configure(variables={
-            "EXPECTED_LLVM_VERSION": str(llvm_version),
+            "EXPECTED_LLVM_VERSION": llvm_version,
             "EXPECT_DRIVER_HEADER": bool(options.with_cuda),
         })
         cmake.build()

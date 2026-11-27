@@ -42,7 +42,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Fetch the shared Conan index
         env:
-          CONAN_INDEX_REVISION: "540ed2d38704f78f9dbff511687aee245241b67c"
+          CONAN_INDEX_REVISION: "7ee5e1d536ab6e75a987a393e816e7f2f687073f"
         run: |
           index="$RUNNER_TEMP/conan-index"
           git init --quiet "$index"

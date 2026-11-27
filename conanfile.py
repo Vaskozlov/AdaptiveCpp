@@ -58,22 +58,22 @@ class AdaptiveCppConan(ConanFile):
         cmake_layout(self, build_folder="build/conan")
 
     @staticmethod
-    def _check_llvm_version(version):
-        if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+    def _llvm_reference_version(version):
+        if version in ("None", "system"):
+            return "system"
+        match = re.fullmatch(r"(\d+)(?:\.\d+\.\d+)?", version)
+        if not match:
             raise ConanInvalidConfiguration(
-                "Set llvm_version to the exact installed LLVM release, e.g. "
-                "-o '&:llvm_version=19.1.7'"
+                "Set llvm_version to an installed LLVM major, e.g. -o '&:llvm_version=19'"
             )
-        if not 15 <= int(version.split(".")[0]) <= 21:
+        major = int(match[1])
+        if not 15 <= major <= 21:
             raise ConanInvalidConfiguration("The full compiler profile requires LLVM 15 through 21")
+        return str(major)
 
     def requirements(self):
         if self.settings.os in ("Linux", "Macos"):
-            version = str(self.options.llvm_version)
-            if version == "None":
-                version = "[>=15 <22]"
-            else:
-                self._check_llvm_version(version)
+            version = self._llvm_reference_version(str(self.options.llvm_version))
             options = {"development": False}
             if not self.options.package_llvm_tools:
                 options["runtime_tools"] = True
@@ -89,11 +89,10 @@ class AdaptiveCppConan(ConanFile):
     def validate(self):
         if self.settings.os not in ("Linux", "Macos"):
             raise ConanInvalidConfiguration("This recipe supports native Linux and macOS builds")
-        llvm_version = str(self.dependencies.host["clang-cpp-system"].ref.version)
-        self._check_llvm_version(llvm_version)
-        requested_version = str(self.options.llvm_version)
-        if requested_version != "None" and requested_version != llvm_version:
-            raise ConanInvalidConfiguration("clang-cpp-system must match AdaptiveCpp's llvm_version")
+        requested_version = self._llvm_reference_version(str(self.options.llvm_version))
+        resolved_version = str(self.dependencies.host["clang-cpp-system"].ref.version)
+        if requested_version != "system" and resolved_version != requested_version:
+            raise ConanInvalidConfiguration("clang-cpp-system must match AdaptiveCpp's LLVM selection")
         if self.settings.compiler.get_safe("cppstd"):
             check_min_cppstd(self, "17")
 
@@ -105,7 +104,7 @@ class AdaptiveCppConan(ConanFile):
             )
 
     def package_id(self):
-        # The resolved clang-cpp-system reference determines the exact release.
+        # The clang-cpp-system binary identifies the installed LLVM release.
         self.info.options.rm_safe("llvm_version")
 
     @property
@@ -116,17 +115,23 @@ class AdaptiveCppConan(ConanFile):
 
     def generate(self):
         llvm = self.dependencies.build["clang-cpp-system"]
-        if llvm.ref.version != self.dependencies.host["clang-cpp-system"].ref.version:
-            raise ConanInvalidConfiguration("The build and runtime LLVM releases must match")
+        runtime_llvm = self.dependencies.host["clang-cpp-system"]
+        llvm_version = llvm.cpp_info.get_property("llvm_version")
+        runtime_version = runtime_llvm.cpp_info.get_property("llvm_version")
         llvm_variables = {
             "LLVM_DIR": llvm.cpp_info.get_property("llvm_cmake_dir"),
             "CLANG_EXECUTABLE_PATH": llvm.cpp_info.get_property("clang_executable"),
             "ACPP_LLD_PATH": llvm.cpp_info.get_property("lld_executable"),
         }
-        if not all(llvm_variables.values()):
+        if not llvm_version or not runtime_version or not all(llvm_variables.values()):
             raise ConanInvalidConfiguration(
-                "The system LLVM recipe did not provide SDK paths. Refresh it from the shared "
-                "Conan index with --update=clang-cpp-system."
+                "The system LLVM recipe did not provide the installed release and SDK paths. "
+                "Refresh it from the shared Conan index with --update=clang-cpp-system."
+            )
+        if llvm.ref.version != runtime_llvm.ref.version or runtime_version != llvm_version:
+            raise ConanInvalidConfiguration(
+                f"The build and runtime LLVM selections must match "
+                f"(build {llvm_version}, runtime {runtime_version})."
             )
         legacy_llvm_dir = self.conf.get("user.adaptivecpp:llvm_dir", check_type=str)
         if legacy_llvm_dir and os.path.realpath(legacy_llvm_dir) != os.path.realpath(llvm_variables["LLVM_DIR"]):
@@ -146,7 +151,7 @@ class AdaptiveCppConan(ConanFile):
             "WITH_VULKAN_BACKEND": False,
             "WITH_METAL_BACKEND": False,
             "ACPP_ALLOW_DOWNLOADS": False,
-            "ACPP_EXPECTED_LLVM_VERSION": str(llvm.ref.version),
+            "ACPP_EXPECTED_LLVM_VERSION": llvm_version,
             "ACPP_PACKAGE_LLVM_TOOLS": bool(self.options.package_llvm_tools),
             "ACPP_CONFIG_FILE_GLOBAL_INSTALLATION": False,
             "ACPP_FILESYSTEM_SEARCH_OPTIONS": "Final",
