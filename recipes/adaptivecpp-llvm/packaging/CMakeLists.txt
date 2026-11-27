@@ -6,6 +6,7 @@ foreach(variable ACPP_SDK_STAGE ACPP_SDK_VERSION ACPP_VERSION ACPP_LLVM_VERSION)
     message(FATAL_ERROR "${variable} is required")
   endif()
 endforeach()
+cmake_path(CONVERT "${ACPP_SDK_STAGE}" TO_CMAKE_PATH_LIST ACPP_SDK_STAGE NORMALIZE)
 
 # Validate the distribution independently of its producer. In particular,
 # merely packaging AdaptiveCpp's two components omits the integrated compiler.

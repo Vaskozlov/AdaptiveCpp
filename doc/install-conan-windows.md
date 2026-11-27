@@ -7,15 +7,18 @@ and supports `generic` CPU JIT compilation and accelerated OpenMP. The default
 variant also provides the NVIDIA driver backend and embedded libdevice, without
 requiring the CUDA toolkit on the build or execution machine.
 
-The package is `adaptivecpp-llvm/25.10.0-llvm19.1.7`. Its version identifies
-both source releases; the Conan recipe revision identifies this exact
-AdaptiveCpp checkout. LLVM's release archive and SHA-256 are pinned in
-`conandata.yml`. Changing LLVM requires a new SDK version and matching source
-entry, rather than a settings-dependent download in `source()`.
+| Visual Studio toolset | SDK reference | Conan profile |
+| --- | --- | --- |
+| VS 2022 / v143 | `adaptivecpp-llvm/25.10.0-llvm19.1.7` | `windows-x64-clang19` |
+| VS 2026 / v145 | `adaptivecpp-llvm/25.10.0-llvm21.1.8` | `windows-x64-clang21` |
 
-The initial profile targets **native Windows x86_64, Release, Clang 19,
-VS 2022/v143, dynamic Microsoft runtime (/MD)**. Other architectures, Debug,
-static CRT, different compiler majors and cross-builds are rejected explicitly.
+Both profiles target native Windows x86_64, Release, and the dynamic
+Microsoft runtime (/MD). The profile records the Clang major built into the
+SDK, and selects its matching package when a consumer uses a version range.
+The version identifies both source releases. The Conan recipe revision
+identifies the AdaptiveCpp checkout, and `conandata.yml` records the LLVM
+release archive and SHA-256.
+
 On Windows, the generic and accelerated OpenMP flows require AdaptiveCpp's
 compiler passes to be linked into Clang and LLVM tools. The integrated SDK
 builds those tools from the LLVM release pinned in its recipe. The system
@@ -25,15 +28,16 @@ shared index's external LLVM package for the SDK itself.
 
 ## Prerequisites
 
-Use a Visual Studio 2022 Developer PowerShell with the x64 C++ Build Tools and
-Windows SDK available. Install bootstrap LLVM/Clang **19**, Python 3,
-Conan **2.8 or newer**, CMake **3.23 or newer**, and Ninja. Building an integrated
+Use a Developer PowerShell for the selected Visual Studio toolset with the
+x64 C++ Build Tools, Windows SDK, and `clang-cl` available. Install Python 3,
+Conan **2.8 or newer** for VS 2022 or **2.34 or newer** for VS 2026,
+CMake **3.23 or newer**, and Ninja. Building an integrated
 LLVM SDK needs substantial disk space and time; use short build/cache paths.
 NSIS is needed only for `.exe` installer generation.
 
 CI's LLVM setup action accepts a major version and installs the latest Clang 19
-release as the bootstrap compiler. The SDK's own LLVM source remains pinned to
-19.1.7 in `conandata.yml`.
+release as the bootstrap compiler for VS 2022. The Clang provided by Visual
+Studio 2026 can bootstrap the LLVM 21 SDK directly.
 
 The native CI pins Conan 2.34.0, CMake 3.31.6, Ninja 1.12.1, and NSIS 3.11.
 For example, after installing VS Build Tools and LLVM:
@@ -53,28 +57,32 @@ bootstrap location can be supplied with
 
 ## Build once, produce Conan and CPack outputs
 
-Run from the repository root:
+Run from the repository root. This example selects the VS 2026 SDK.
 
 ```powershell
 $recipe = (Resolve-Path 'recipes/adaptivecpp-llvm').Path
-$profile = Join-Path $recipe 'profiles/windows-x64-clang19'
+$profile = Join-Path $recipe 'profiles/windows-x64-clang21'
+$version = '--version=25.10.0-llvm21.1.8'
 $output = 'C:/acpp-sdk'
 
 # This is the explicit network/source-acquisition step.
-conan source $recipe
+conan source $recipe $version
 
-conan install $recipe -of $output -pr:h $profile -pr:b $profile --no-remote
-conan build $recipe -of $output -pr:h $profile -pr:b $profile --no-remote
-conan export-pkg $recipe -of $output -pr:h $profile -pr:b $profile --no-remote
+conan install $recipe $version -of $output -pr:a $profile --no-remote
+conan build $recipe $version -of $output -pr:a $profile --no-remote
+conan export-pkg $recipe $version -of $output -pr:a $profile --no-remote
 
 $cpack = "$output/build/llvm-sdk/Release/installer/CPackConfig.cmake"
 cpack --config $cpack -G NSIS -B "$output/artifacts"
 cpack --config $cpack -G ZIP -B "$output/artifacts"
 ```
 
-`conan source` places LLVM under `recipes/adaptivecpp-llvm/sources/llvm-project`;
-it does not accept an output-folder argument. Subsequent configuration and
-compilation disable AdaptiveCpp downloads. All package resolution above uses
+`conan source` places LLVM under `recipes/adaptivecpp-llvm/sources`, using
+`llvm-project` for LLVM 19.1.7 and `llvm-project-21.1.8` for LLVM 21.1.8.
+Subsequent configuration and compilation disable AdaptiveCpp downloads.
+Use a separate output directory for each variant. `conan export-pkg` verifies
+that the staged build matches the SDK version, host profile, and CUDA option.
+All package resolution above uses
 the local cache. To use an internal LLVM mirror, update the source URL while
 retaining the verified checksum in your recipe revision.
 
@@ -104,7 +112,7 @@ build-time tests.
 For Conan-only creation, use:
 
 ```powershell
-conan create $recipe -pr:h $profile -pr:b $profile --no-remote
+conan create $recipe $version -pr:a $profile --no-remote
 ```
 
 Conan then acquires the pinned LLVM source in its cache, builds, packages and
@@ -112,7 +120,7 @@ runs `test_package`. To retain a separate build tree and installer artifacts,
 use the local workflow above. To distribute the cached recipe and binaries:
 
 ```powershell
-conan upload 'adaptivecpp-llvm/25.10.0-llvm19.1.7:*' -r company --confirm
+conan upload 'adaptivecpp-llvm/25.10.0-llvm21.1.8:*' -r company --confirm
 ```
 
 ## Use the SDK as a dependency and compiler
@@ -126,11 +134,11 @@ from conan.tools.cmake import CMake, cmake_layout
 
 class Application(ConanFile):
     settings = "os", "arch", "compiler", "build_type"
-    requires = "adaptivecpp-llvm/25.10.0-llvm19.1.7"
+    requires = "adaptivecpp-llvm/[*, include_prerelease]"
     generators = "CMakeDeps", "CMakeToolchain", "VirtualRunEnv"
 
     def build_requirements(self):
-        self.tool_requires("adaptivecpp-llvm/25.10.0-llvm19.1.7",
+        self.tool_requires("adaptivecpp-llvm/<host_version>",
                            package_id_mode="full_mode")
 
     def layout(self):
@@ -188,7 +196,7 @@ The native workflow is `.github/workflows/conan-windows.yml`. The same check
 can be run locally in a prepared Developer PowerShell:
 
 ```powershell
-./tests/packaging/check_windows_sdk.ps1 -OutputDirectory C:/acpp-sdk
+./tests/packaging/check_windows_sdk.ps1 -SDKVersion 25.10.0-llvm21.1.8 -OutputDirectory C:/acpp-sdk
 ```
 
 It builds and tests the SDK, consumes the Conan package, generates NSIS/ZIP

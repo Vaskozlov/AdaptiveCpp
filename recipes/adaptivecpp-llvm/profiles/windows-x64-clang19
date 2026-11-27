@@ -12,3 +12,6 @@ build_type=Release
 [conf]
 tools.cmake.cmaketoolchain:generator=Ninja
 tools.build:jobs=2
+
+[replace_requires]
+adaptivecpp-llvm/*: adaptivecpp-llvm/25.10.0-llvm19.1.7

@@ -1,5 +1,6 @@
 """Native Windows SDK: one LLVM/AdaptiveCpp build, Conan and CPack outputs."""
 
+import json
 import os
 import re
 import shutil
@@ -9,12 +10,11 @@ from conan import ConanFile
 from conan.errors import ConanException, ConanInvalidConfiguration
 from conan.tools.build import check_min_cppstd, cross_building, cmd_args_to_string
 from conan.tools.cmake import CMake, CMakeToolchain, cmake_layout
-from conan.tools.files import copy, get, load
+from conan.tools.files import copy, get, load, save
 
 
 class AdaptiveCppLLVMConan(ConanFile):
     name = "adaptivecpp-llvm"
-    version = "25.10.0-llvm19.1.7"
     description = "Windows AdaptiveCpp SDK with compiler passes linked into LLVM"
     homepage = "https://adaptivecpp.github.io"
     url = "https://github.com/AdaptiveCpp/AdaptiveCpp"
@@ -26,6 +26,10 @@ class AdaptiveCppLLVMConan(ConanFile):
     options = {"with_cuda": [True, False]}
     default_options = {"with_cuda": True}
 
+    def set_version(self):
+        if not self.version:
+            self.version = self.conan_data["default_sdk"]
+
     @property
     def _source_data(self):
         try:
@@ -35,12 +39,15 @@ class AdaptiveCppLLVMConan(ConanFile):
 
     def export_sources(self):
         root = Path(self.recipe_folder).parents[1]
-        destination = os.path.join(self.export_sources_folder, "sources", "AdaptiveCpp")
-        for pattern in ("CMakeLists.txt", "LICENSE", "bin/acpp", "cmake/*",
-                        "include/*", "src/*", "third-party/nvidia/*",
-                        "tests/cuda_driver/embedded_libdevice_test.cpp",
-                        "tests/cuda_driver/libdevice_kernel.ll", "tests/cuda_ptx/*"):
-            copy(self, pattern, str(root), destination)
+        destination = Path(self.export_sources_folder) / "sources" / "AdaptiveCpp"
+        for name in ("CMakeLists.txt", "LICENSE", "bin/acpp",
+                     "tests/cuda_driver/embedded_libdevice_test.cpp",
+                     "tests/cuda_driver/libdevice_kernel.ll"):
+            target = destination / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(root / name, target)
+        for directory in ("cmake", "include", "src", "third-party/nvidia", "tests/cuda_ptx"):
+            copy(self, "*", str(root / directory), str(destination / directory))
         copy(self, "*", os.path.join(self.recipe_folder, "packaging"),
              os.path.join(self.export_sources_folder, "sources", "packaging"))
 
@@ -48,19 +55,20 @@ class AdaptiveCppLLVMConan(ConanFile):
         cmake_layout(self, src_folder="sources", build_folder="build/llvm-sdk")
 
     def validate(self):
-        self._source_data
+        source = self._source_data
         if self.settings.os != "Windows" or self.settings.arch != "x86_64":
             raise ConanInvalidConfiguration("This integrated SDK targets native Windows x86_64")
         if self.settings.build_type != "Release":
             raise ConanInvalidConfiguration("The initial Windows SDK supports Release builds")
-        if self.settings.compiler != "clang" or str(self.settings.compiler.version) != "19":
-            raise ConanInvalidConfiguration("Use the Clang 19 MSVC-ABI profile for this SDK")
+        clang_major = source["llvm_version"].split(".", 1)[0]
+        if self.settings.compiler != "clang" or str(self.settings.compiler.version) != clang_major:
+            raise ConanInvalidConfiguration(f"Use the Clang {clang_major} MSVC-ABI profile for this SDK")
         if self.settings.compiler.get_safe("runtime") != "dynamic":
             raise ConanInvalidConfiguration("Use compiler.runtime=dynamic (MSVC /MD)")
         if self.settings.compiler.get_safe("runtime_type") != "Release":
             raise ConanInvalidConfiguration("Use compiler.runtime_type=Release")
-        if self.settings.compiler.get_safe("runtime_version") != "v143":
-            raise ConanInvalidConfiguration("Use compiler.runtime_version=v143 (VS 2022)")
+        if self.settings.compiler.get_safe("runtime_version") != source["msvc_toolset"]:
+            raise ConanInvalidConfiguration(f"Use compiler.runtime_version={source['msvc_toolset']}")
         if self.settings.compiler.get_safe("cppstd"):
             check_min_cppstd(self, "17")
         generator = self.conf.get("tools.cmake.cmaketoolchain:generator", default="Ninja")
@@ -74,7 +82,11 @@ class AdaptiveCppLLVMConan(ConanFile):
     def source(self):
         data = self._source_data
         get(self, data["url"], sha256=data["sha256"],
-            destination="llvm-project", strip_root=True)
+            destination=self._llvm_source_dir, strip_root=True)
+
+    @property
+    def _llvm_source_dir(self):
+        return self._source_data.get("source_dir", "llvm-project")
 
     def _source_path(self, name):
         exported = os.path.join(self.source_folder, name)
@@ -89,6 +101,17 @@ class AdaptiveCppLLVMConan(ConanFile):
     @property
     def _stage(self):
         return os.path.join(self.build_folder, "stage")
+
+    @property
+    def _stage_manifest(self):
+        return os.path.join(self._stage, "adaptivecpp-sdk.json")
+
+    def _stage_identity(self):
+        return json.dumps({
+            "sdk_version": str(self.version),
+            "settings": self.settings.dumps(),
+            "with_cuda": bool(self.options.with_cuda),
+        }, indent=2) + "\n"
 
     def generate(self):
         acpp_source = self._source_path("AdaptiveCpp")
@@ -106,6 +129,9 @@ class AdaptiveCppLLVMConan(ConanFile):
             "CMAKE_C_COMPILER": bootstrap.replace("\\", "/"),
             "CMAKE_CXX_COMPILER": bootstrap.replace("\\", "/"),
             "ACPP_VERSION_SUFFIX": "",
+            # The integrated static plugin uses LLVM pass libraries that
+            # bugpoint does not link.
+            "LLVM_TOOL_BUGPOINT_BUILD": False,
         })
         tc.variables.update({
             "LLVM_EXTERNAL_PROJECTS": "AdaptiveCpp",
@@ -156,7 +182,7 @@ class AdaptiveCppLLVMConan(ConanFile):
 
     def build(self):
         cmake = CMake(self)
-        cmake.configure(build_script_folder="llvm-project/llvm")
+        cmake.configure(build_script_folder=f"{self._llvm_source_dir}/llvm")
         cmake.build()
         if self.options.with_cuda and not self.conf.get(
                 "tools.build:skip_test", default=False, check_type=bool):
@@ -167,7 +193,7 @@ class AdaptiveCppLLVMConan(ConanFile):
         # install components that are outside AdaptiveCpp's Runtime/Development.
         shutil.rmtree(self._stage, ignore_errors=True)
         self._cmake("--install", self.build_folder, "--config", "Release", "--prefix", self._stage)
-        copy(self, "LICENSE.TXT", os.path.join(self.source_folder, "llvm-project", "llvm"),
+        copy(self, "LICENSE.TXT", os.path.join(self.source_folder, self._llvm_source_dir, "llvm"),
              os.path.join(self._stage, "licenses", "llvm"))
         copy(self, "LICENSE", self._source_path("AdaptiveCpp"),
              os.path.join(self._stage, "licenses", "AdaptiveCpp"))
@@ -181,10 +207,17 @@ class AdaptiveCppLLVMConan(ConanFile):
                     f"-DACPP_VERSION={self._source_data['adaptivecpp_version']}",
                     f"-DACPP_LLVM_VERSION={self._source_data['llvm_version']}",
                     f"-DACPP_SDK_WITH_CUDA={'ON' if self.options.with_cuda else 'OFF'}")
+        save(self, self._stage_manifest, self._stage_identity())
 
     def package(self):
-        if not os.path.isfile(os.path.join(self._stage, "bin", "clang.exe")):
-            raise ConanException("SDK stage is missing; run conan build before export-pkg")
+        manifest = Path(self._stage_manifest)
+        if (not os.path.isfile(os.path.join(self._stage, "bin", "clang.exe"))
+                or not manifest.is_file()
+                or manifest.read_text(encoding="utf-8") != self._stage_identity()):
+            raise ConanException(
+                "SDK stage is missing or belongs to another variant. "
+                "Run conan build with the same SDK version, profiles and options before export-pkg."
+            )
         copy(self, "*", self._stage, self.package_folder)
 
     def package_info(self):

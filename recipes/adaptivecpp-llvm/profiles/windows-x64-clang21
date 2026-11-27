@@ -1,0 +1,17 @@
+[settings]
+os=Windows
+arch=x86_64
+compiler=clang
+compiler.version=21
+compiler.runtime=dynamic
+compiler.runtime_type=Release
+compiler.runtime_version=v145
+compiler.cppstd=17
+build_type=Release
+
+[conf]
+tools.cmake.cmaketoolchain:generator=Ninja
+tools.build:jobs=2
+
+[replace_requires]
+adaptivecpp-llvm/*: adaptivecpp-llvm/25.10.0-llvm21.1.8

@@ -1,10 +1,12 @@
 AdaptiveCpp Windows LLVM SDK
 
-This SDK contains LLVM 19.1.7 with AdaptiveCpp linked into its compiler tools,
-the AdaptiveCpp runtime, OpenMP, headers, CMake integration and JIT resources.
+This SDK contains LLVM with AdaptiveCpp linked into its compiler tools, the
+AdaptiveCpp runtime, OpenMP, headers, CMake integration and JIT resources.
+Run acpp --version to see the installed compiler release.
 
-To compile applications, install Python 3 and Visual Studio 2022 Build Tools
-with the C++ tools and Windows SDK. Use a Developer Command Prompt/PowerShell.
+To compile applications, install Python 3 and the matching Visual Studio C++
+Build Tools and Windows SDK. Use VS 2022 for the LLVM 19 SDK and VS 2026 for
+the LLVM 21 SDK. Run builds in a Developer Command Prompt or PowerShell.
 The Microsoft C++ runtime must be available when running compiled applications.
 The installer does not download or install these prerequisites.
 

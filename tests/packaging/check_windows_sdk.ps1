@@ -1,5 +1,6 @@
 param(
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '../../build-windows-sdk'),
+    [string]$SDKVersion,
     [switch]$BlockBuildNetwork
 )
 
@@ -7,8 +8,6 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 $sdkRecipe = Join-Path $repoRoot 'recipes/adaptivecpp-llvm'
-$sdkProfile = Join-Path $sdkRecipe 'profiles/windows-x64-clang19'
-$sdkReference = 'adaptivecpp-llvm/25.10.0-llvm19.1.7'
 $sdkBuild = Join-Path $OutputDirectory 'build/llvm-sdk/Release'
 $artifactDirectory = Join-Path $OutputDirectory 'artifacts'
 New-Item -ItemType Directory -Force $artifactDirectory | Out-Null
@@ -21,10 +20,22 @@ function Invoke-Native {
     }
 }
 
+if (!$SDKVersion) {
+    $metadata = Invoke-Native conan -Arguments @('inspect', $sdkRecipe, '--format=json') |
+        Out-String | ConvertFrom-Json
+    $SDKVersion = $metadata.version
+}
+if ($SDKVersion -notmatch '-llvm([0-9]+)\.[0-9]+\.[0-9]+$') {
+    throw "Invalid AdaptiveCpp SDK version '$SDKVersion'"
+}
+$sdkProfile = Join-Path $sdkRecipe "profiles/windows-x64-clang$($Matches[1])"
+$sdkReference = "adaptivecpp-llvm/$SDKVersion"
+$versionArgument = "--version=$SDKVersion"
+
 # Acquire source before disabling build tools' outbound access. CMake has no
 # source acquisition role. All package resolution is explicitly local.
-Invoke-Native conan -Arguments @('source', $sdkRecipe)
-$conanProfileArguments = @('-pr:h', $sdkProfile, '-pr:b', $sdkProfile, '--no-remote')
+Invoke-Native conan -Arguments @('source', $sdkRecipe, $versionArgument)
+$conanProfileArguments = @($versionArgument, '-pr:h', $sdkProfile, '-pr:b', $sdkProfile, '--no-remote')
 $firewallRules = @()
 try {
     if ($BlockBuildNetwork) {

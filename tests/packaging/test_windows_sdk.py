@@ -65,8 +65,27 @@ class SDKRecipeTests(CommandTests):
                 self.assertTrue(self.graph(*arguments)["info_invalid"])
 
     def test_unpinned_version_refused(self):
-        self.command("conan", "graph", "info", RECIPE, *self.profiles, "--no-remote",
-                     "--version=25.10.0-llvm20.1.8", success=False)
+        node = self.graph("--version=25.10.0-llvm20.1.8")
+        self.assertIn("No pinned LLVM source", node["info_invalid"])
+
+    def test_profiles_select_compatible_sdk_with_both_references_cached(self):
+        versions = {"19": "25.10.0-llvm19.1.7", "21": "25.10.0-llvm21.1.8"}
+        for version in versions.values():
+            self.command("conan", "export", RECIPE, f"--version={version}")
+
+        consumer = self.root / "conanfile.txt"
+        consumer.write_text("[requires]\nadaptivecpp-llvm/[*, include_prerelease]\n")
+        for major, version in versions.items():
+            with self.subTest(llvm=major):
+                profile = RECIPE / "profiles" / f"windows-x64-clang{major}"
+                output = self.command(
+                    "conan", "graph", "info", consumer,
+                    "-pr:h", profile, "-pr:b", profile, "--no-remote", "--format=json",
+                )
+                graph = json.loads(output)["graph"]["nodes"]
+                sdk = next(node for node in graph.values() if node["name"] == "adaptivecpp-llvm")
+                self.assertTrue(sdk["ref"].startswith(f"adaptivecpp-llvm/{version}#"))
+                self.assertIsNone(sdk["info_invalid"])
 
     def test_cross_build_rejected(self):
         build_profile = self.root / "linux-profile"
@@ -100,6 +119,7 @@ class SDKRecipeTests(CommandTests):
         self.assertIn("set(LLVM_INSTALL_TOOLCHAIN_ONLY ON", toolchain)
         presets = json.loads((generators / "CMakePresets.json").read_text())
         cache = presets["configurePresets"][0]["cacheVariables"]
+        self.assertEqual(cache["LLVM_TOOL_BUGPOINT_BUILD"], "OFF")
         self.assertEqual(cache["CMAKE_CXX_COMPILER"], "clang-cl")
         self.assertTrue(cache["CMAKE_INSTALL_PREFIX"].endswith("/Release/stage"))
 
@@ -114,6 +134,28 @@ class SDKRecipeTests(CommandTests):
         stage = output / "build/llvm-sdk/Release/stage"
         (stage / "bin").mkdir(parents=True)
         (stage / "bin/clang.exe").write_bytes(b"compiler fixture")
+        stage_manifest = stage / "adaptivecpp-sdk.json"
+        manifest = json.dumps({
+            "sdk_version": SDK_REF.split("/")[1],
+            "settings": "\n".join((
+                "arch=x86_64",
+                "build_type=Release",
+                "compiler=clang",
+                "compiler.cppstd=17",
+                "compiler.runtime=dynamic",
+                "compiler.runtime_type=Release",
+                "compiler.runtime_version=v143",
+                "compiler.version=19",
+                "os=Windows",
+            )),
+            "with_cuda": False,
+        }, indent=2) + "\n"
+        stage_manifest.write_text(manifest)
+        self.assertIn(
+            "SDK stage is missing or belongs to another variant",
+            self.command("conan", "export-pkg", RECIPE, *common, "--test-folder=", success=False),
+        )
+        stage_manifest.write_bytes(manifest.replace("false", "true").replace("\n", "\r\n").encode())
         self.command("conan", "export-pkg", RECIPE, *common, "--test-folder=")
         consumer = self.root / "consumer"
         consumer.mkdir()
