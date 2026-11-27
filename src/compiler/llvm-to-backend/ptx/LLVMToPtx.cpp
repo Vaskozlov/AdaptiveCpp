@@ -133,14 +133,7 @@ std::string getDeviceLibPath() {
 #endif
 
 void setNVVMReflectParameter(llvm::Module& M, llvm::StringRef Name, int Value) {
-  llvm::SmallVector<llvm::Metadata*, 4> Metadata;
-  Metadata.push_back(llvm::ValueAsMetadata::getConstant(
-          llvm::ConstantInt::get(llvm::Type::getInt32Ty(M.getContext()), 4)));
-  Metadata.push_back(llvm::MDString::get(M.getContext(), "nvvm-reflect-" + std::string{Name}));
-  Metadata.push_back(llvm::ValueAsMetadata::getConstant(
-          llvm::ConstantInt::get(llvm::Type::getInt32Ty(M.getContext()), Value)));
-
-  M.getModuleFlagsMetadata()->addOperand(llvm::MDTuple::get(M.getContext(), Metadata)); 
+  M.addModuleFlag(llvm::Module::Override, "nvvm-reflect-" + std::string{Name}, Value);
 }
 
 void setFTZMode(llvm::Module& M, int Mode) {
